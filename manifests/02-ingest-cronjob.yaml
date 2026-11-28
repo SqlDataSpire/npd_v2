@@ -1,1 +1,21 @@
 # Automated acquisition worker
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cms-ingest-scheduled
+  namespace: spark-demo
+spec:
+  # Run every day at 2:00 AM UTC
+  schedule: "0 2 * * *"
+  # Don't start a second run if the previous day's run is still downloading
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+          - name: ingest-worker
+            image: python:3.11-slim
+            command: ["python", "/app/main.py"]
+            # ... exact same env vars and mounts as the Job! ...

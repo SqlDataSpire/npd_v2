@@ -1,0 +1,77 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+*.pyd
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Environment Variables & Secrets
+.env*.local
+*.env
+*.pem
+*.key
+kubeconfig*
+
+# IDEs and Editors
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+.antigravity/
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints
+*/.ipynb_checkpoints/*
+
+# PySpark / Hadoop logs and temp data
+metastore_db/
+derby.log
+warehouse/
+spark-warehouse/
+*.parquet.tmp
+*.parquet.crc
+.sparkStaging/
+
+# Local data cache & downloads
+data/
+raw/
+downloads/
+*.zst
+*.ndjson
+*.ndjson.gz
+
+# Operating System Files
+.DS_Store
+Thumbs.db
+desktop.ini
