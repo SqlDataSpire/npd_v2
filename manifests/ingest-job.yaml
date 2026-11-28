@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.31.0/job-batch-v1.json
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -15,53 +16,53 @@ spec:
     spec:
       restartPolicy: OnFailure
       containers:
-      - name: ingest-worker
-        image: python:3.11-slim
-        # 1. Environment variables from Kubernetes Secret
-        env:
-        - name: S3_ENDPOINT
-          valueFrom:
-            secretKeyRef:
-              name: minio-s3-creds
-              key: s3-endpoint
-        - name: S3_BUCKET
-          valueFrom:
-            secretKeyRef:
-              name: minio-s3-creds
-              key: s3-bucket
-        - name: AWS_ACCESS_KEY_ID
-          valueFrom:
-            secretKeyRef:
-              name: minio-s3-creds
-              key: aws-access-key-id
-        - name: AWS_SECRET_ACCESS_KEY
-          valueFrom:
-            secretKeyRef:
-              name: minio-s3-creds
-              key: aws-secret-access-key
-        - name: MANIFEST_URL
-          value: "https://directory.cms.gov/downloads/manifest.json"
+        - name: ingest-worker
+          image: python:3.11-slim
+          # 1. Environment variables from Kubernetes Secret
+          env:
+            - name: S3_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: s3-endpoint
+            - name: S3_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: s3-bucket
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: aws-access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: aws-secret-access-key
+            - name: MANIFEST_URL
+              value: "https://directory.cms.gov/downloads/manifest.json"
 
-        # 2. Resource guarantees (Prevents memory leaks from hurting other nodes)
-        resources:
-          requests:
-            memory: "256Mi"
-            cpu: "250m"
-          limits:
-            memory: "512Mi"
-            cpu: "500m"
+          # 2. Resource guarantees (Prevents memory leaks from hurting other nodes)
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
 
-        # 3. Mount your code directly from S3 or ConfigMap
-        command: ["/bin/sh", "-c"]
-        args:
-          - |
-            pip install --quiet boto3 requests urllib3
-            python /app/main.py
-        volumeMounts:
-        - name: code-volume
-          mountPath: /app
+          # 3. Mount your code directly from S3 or ConfigMap
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              pip install --quiet boto3 requests urllib3
+              python /app/main.py
+          volumeMounts:
+            - name: code-volume
+              mountPath: /app
 
       volumes:
-      - name: code-volume
-        configMap:
-          name: cms-ingest-code
+        - name: code-volume
+          configMap:
+            name: cms-ingest-code

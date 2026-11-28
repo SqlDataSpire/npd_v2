@@ -2,7 +2,10 @@ import os
 import sys
 import logging
 import requests
+import urllib3
 import boto3
+# suppress the onprem certificate error:::
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)

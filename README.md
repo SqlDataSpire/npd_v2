@@ -11,13 +11,13 @@ The pipeline ingests raw CMS directory files (`directory.cms.gov`), maintains an
 ```mermaid
 flowchart TD
     subgraph External["External Public Data"]
-        CMS["CMS Directory Manifest<br/>(directory.cms.gov/downloads/manifest.json)"]
-        ZIPS["GZipped NDJSON Bundles<br/>(Practitioners, Facilities, Groups)"]
+        CMS["CMS Directory Manifest<br/>directory.cms.gov/downloads/manifest.json"]
+        ZIPS["GZipped NDJSON Bundles<br/>Practitioners, Facilities, Groups"]
     end
     subgraph K3s_Compute["K3s Cluster (realm2 & realm4)"]
         subgraph Stage1["1. Acquisition & Ledger"]
-            Ingester["Acquisition Ingest Worker<br/>(Python / Boto3 / Smart-Open)"]
-            Ledger["Catalog Metadata Ledger<br/>(PostgreSQL / SQLite on nasMain)"]
+            Ingester["Acquisition Ingest Worker<br/>Python / Boto3 / Smart-Open"]
+            Ledger["Catalog Metadata Ledger<br/>PostgreSQL / SQLite on nasMain"]
         end
         subgraph Stage2["2. Compute & Transformation"]
             SparkDriver["Spark Driver Pod"]
@@ -25,10 +25,10 @@ flowchart TD
             Exec2["Executor Pod 2 (realm4)"]
         end
         subgraph Stage3["3. Search & Indexing"]
-            OpenSearch["OpenSearch / Elasticsearch<br/>(K8s StatefulSet)"]
+            OpenSearch["OpenSearch / Elasticsearch<br/>K8s StatefulSet"]
         end
         subgraph Stage4["4. User Interface"]
-            SearchUI["Streamlit / FastAPI Search UI<br/>(Faceted & Semantic Search)"]
+            SearchUI["Streamlit / FastAPI Search UI<br/>Faceted & Semantic Search"]
         end
     end
     subgraph Storage["Storage Tier (192.168.50.80)"]
