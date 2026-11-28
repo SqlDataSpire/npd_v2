@@ -1,0 +1,81 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: catalog-db-backup
+  namespace: spark-demo
+spec:
+  # Run every night at 3:00 AM UTC
+  schedule: "0 3 * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: pg-backup
+              image: postgres:16-alpine
+              env:
+                - name: PGHOST
+                  value: "catalog-db"
+                - name: PGPORT
+                  value: "5432"
+                - name: PGDATABASE
+                  value: "catalog"
+                - name: PGUSER
+                  value: "catalog_admin"
+                - name: PGPASSWORD
+                  value: "thispassword"
+                - name: S3_ENDPOINT
+                  valueFrom:
+                    secretKeyRef:
+                      name: minio-s3-creds
+                      key: s3-endpoint
+                - name: S3_BUCKET
+                  valueFrom:
+                    secretKeyRef:
+                      name: minio-s3-creds
+                      key: s3-bucket
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: minio-s3-creds
+                      key: aws-access-key-id
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: minio-s3-creds
+                      key: aws-secret-access-key
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  apk add --no-cache python3 py3-pip
+                  pip install --break-system-packages --quiet boto3
+                  python3 - << 'EOF'
+                  import os, subprocess, boto3, urllib3
+                  from datetime import datetime, timezone
+                  urllib3.disable_warnings()
+
+                  today = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+                  dump_file = f"/tmp/catalog_{today}.sql.gz"
+
+                  # 1. Run pg_dump piped through gzip
+                  cmd = f"pg_dump -U catalog_admin -h catalog-db catalog | gzip > {dump_file}"
+                  subprocess.run(cmd, shell=True, check=True)
+
+                  # 2. Upload to MinIO S3
+                  s3 = boto3.client(
+                      "s3",
+                      endpoint_url=os.environ["S3_ENDPOINT"],
+                      aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+                      aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+                      verify=False
+                  )
+                  s3_key = f"backups/catalog_db/catalog_{today}.sql.gz"
+                  s3.upload_file(dump_file, os.environ["S3_BUCKET"], s3_key)
+                  # Also maintain a latest pointer
+                  s3.upload_file(dump_file, os.environ["S3_BUCKET"], "backups/catalog_db/catalog_latest.sql.gz")
+                  print(f"Backup uploaded successfully to s3://{os.environ['S3_BUCKET']}/{s3_key}")
+                  EOF

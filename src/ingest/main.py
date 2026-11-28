@@ -4,6 +4,8 @@ import logging
 import requests
 import urllib3
 import boto3
+
+from s3_streamer import stream_cms_file_to_s3
 # suppress the onprem certificate error:::
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -33,7 +35,9 @@ def main():
     resp.raise_for_status()
     manifest_data = resp.json()
 
-    logger.info(f"Successfully parsed manifest! Total entries: {len(manifest_data)}")
+    generated_at = manifest_data.get("generated_at", "unknown_date")
+    files_dict = manifest_data.get("files", {})
+    logger.info(f"Manifest fetched! Release: {generated_at}. Available files: {list(files_dict.keys())}")
 
     # 3. Connect to MinIO S3
     s3 = boto3.client(
@@ -49,7 +53,16 @@ def main():
     s3.put_object(Bucket=s3_bucket, Key=snapshot_key, Body=resp.content)
     logger.info(f"Snapshot written to s3://{s3_bucket}/{snapshot_key}")
 
-    logger.info("Job finished successfully. Exiting code 0.")
+    # 5. Test stream of our first file: 04-HealthcareService.ndjson
+    target_file = "04-HealthcareService.ndjson"
+    if target_file in files_dict:
+        logger.info(f"Streaming target file: {target_file}...")
+        result = stream_cms_file_to_s3(target_file, generated_at, s3, s3_bucket)
+        logger.info(f"Result: {result}")
+    else:
+        logger.warning(f"Target file {target_file} not found in manifest!")
+
+    logger.info("Pipeline completed successfully. Exiting code 0.")
     sys.exit(0)
 
 if __name__ == "__main__":
