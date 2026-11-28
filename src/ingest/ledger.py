@@ -1,0 +1,1 @@
+# Metadata catalog tracking ETags & states

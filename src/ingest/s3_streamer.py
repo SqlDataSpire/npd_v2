@@ -1,0 +1,1 @@
+# Streams remote files to MinIO without local disk
