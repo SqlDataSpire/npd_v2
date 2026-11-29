@@ -37,10 +37,21 @@ env.bak/
 venv.bak/
 
 # Environment Variables & Secrets
-.env*.local
+.env*
 *.env
 *.pem
 *.key
+*.cert
+*.crt
+*.pfx
+*.p12
+*.token
+*secret.yaml
+*secrets.yaml
+*secret.yml
+*secrets.yml
+*credential*
+*credentials*
 kubeconfig*
 
 # IDEs and Editors

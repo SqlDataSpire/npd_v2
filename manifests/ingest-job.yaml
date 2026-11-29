@@ -40,6 +40,11 @@ spec:
                 secretKeyRef:
                   name: minio-s3-creds
                   key: aws-secret-access-key
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds # Points to the vault
+                  key: db-password
             - name: MANIFEST_URL
               value: "https://directory.cms.gov/downloads/manifest.json"
 
