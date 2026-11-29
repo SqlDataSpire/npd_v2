@@ -4,14 +4,14 @@ metadata:
   name: cms-duckdb-stage-bronze
   namespace: spark-demo
 spec:
-  backoffLimit: 1
+  backoffLimit: 0
   ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels:
         app: cms-duckdb-stage
     spec:
-      restartPolicy: OnFailure
+      restartPolicy: Never
       containers:
         - name: duckdb-stager
           image: python:3.11-slim
@@ -41,8 +41,38 @@ spec:
                 secretKeyRef:
                   name: minio-s3-creds
                   key: aws-secret-access-key
-            - name: RELEASE_DATE
-              value: "2026-11-03"
+            - name: DB_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-host
+            - name: DB_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-port
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-name
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-user
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-password
+            # Optional filters:
+            # - name: ORDER_SMALLEST
+            #   value: "true"
+            # - name: LIMIT_COUNT
+            #   value: "1"
+            # - name: FILTER_ENTITY
+            #   value: "Endpoint"
           resources:
             requests:
               memory: "1024Mi"
@@ -52,8 +82,8 @@ spec:
               cpu: "2000m"
           command: ["/bin/sh", "-c"]
           args:
-            - >-
-              pip install --quiet duckdb psycopg2-binary &&
+            - |
+              pip install duckdb psycopg2-binary
               python /app/stage_raw.py
           volumeMounts:
             - name: stage-code

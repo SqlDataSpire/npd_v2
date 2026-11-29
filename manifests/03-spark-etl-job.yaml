@@ -69,7 +69,7 @@ spec:
               --conf spark.blockManager.port=7079
               --conf spark.executor.memory=1024m
               --conf spark.executor.cores=1
-              /app/parse_worker.py
+              /app/curate_silver.py
           volumeMounts:
             - name: transform-code
               mountPath: /app
