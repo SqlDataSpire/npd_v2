@@ -1,0 +1,64 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cms-duckdb-stage-bronze
+  namespace: spark-demo
+spec:
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: cms-duckdb-stage
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: duckdb-stager
+          image: python:3.11-slim
+          envFrom:
+            - secretRef:
+                name: minio-s3-creds
+            - secretRef:
+                name: catalog-db-creds
+          env:
+            - name: S3_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: s3-endpoint
+            - name: S3_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: s3-bucket
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: aws-access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: aws-secret-access-key
+            - name: RELEASE_DATE
+              value: "2026-11-03"
+          resources:
+            requests:
+              memory: "1024Mi"
+              cpu: "1000m"
+            limits:
+              memory: "2048Mi"
+              cpu: "2000m"
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              pip install --quiet duckdb psycopg2-binary &&
+              python /app/stage_raw.py
+          volumeMounts:
+            - name: stage-code
+              mountPath: /app
+      volumes:
+        - name: stage-code
+          configMap:
+            name: cms-stage-code
