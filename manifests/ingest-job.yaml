@@ -61,7 +61,8 @@ spec:
           command: ["/bin/sh", "-c"]
           args:
             - |
-              pip install --quiet boto3 requests urllib3
+              pip install --no-cache-dir --upgrade --quiet pip
+              pip install --no-cache-dir --quiet boto3 requests urllib3 psycopg2-binary
               python /app/main.py
           volumeMounts:
             - name: code-volume
