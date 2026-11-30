@@ -1,10 +1,11 @@
 import os
 import sys
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
-from pyspark.sql import SparkSession
-from pyspark.sql import functions as F
-from pyspark.sql.types import ArrayType, StringType
+import duckdb
+import psycopg2
+from psycopg2.extras import RealDictCursor
 
 # Auto-load .env file if present (for seamless local debugging)
 def load_dotenv():
@@ -24,133 +25,184 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("curate_silver")
 
-def get_env_or_fail(var: str) -> str:
-    v = os.environ.get(var)
+def get_env_or_fail(name: str) -> str:
+    v = os.environ.get(name)
     if not v:
-        logger.error(f"Missing required environment variable: {var}")
+        logger.error(f"Missing required environment variable: {name}")
         sys.exit(1)
     return v
 
-def build_spark_session(s3_endpoint: str, access_key: str, secret_key: str) -> SparkSession:
-    logger.info("Initializing Distributed SparkSession for Silver Curation...")
-    clean_endpoint = s3_endpoint.replace("https://", "").replace("http://", "")
-    is_ssl = s3_endpoint.startswith("https://")
-
-    return (
-        SparkSession.builder
-        .appName("NPD-v2-Silver-Curation")
-        .config("spark.hadoop.fs.s3a.endpoint", clean_endpoint)
-        .config("spark.hadoop.fs.s3a.connection.ssl.enabled", "true" if is_ssl else "false")
-        .config("spark.hadoop.fs.s3a.path.style.access", "true")
-        .config("spark.hadoop.fs.s3a.impl", "org.apache.hadoop.fs.s3a.S3AFileSystem")
-        .config("spark.hadoop.fs.s3a.ssl.channel.mode", "default")
-        .config("spark.hadoop.fs.s3a.experimental.aws.s3.client.factory.impl", "org.apache.hadoop.fs.s3a.DefaultS3ClientFactory")
-        .config("spark.hadoop.fs.s3a.access.key", access_key)
-        .config("spark.hadoop.fs.s3a.secret.key", secret_key)
-        .config("spark.hadoop.fs.s3a.fast.upload", "true")
-        .config("spark.sql.parquet.compression.codec", "snappy")
-        # Distributed shuffle partitions tuned for 5-node cluster
-        .config("spark.sql.shuffle.partitions", "20")
-        .getOrCreate()
+def get_db_connection():
+    return psycopg2.connect(
+        host=get_env_or_fail("DB_HOST"),
+        port=get_env_or_fail("DB_PORT"),
+        dbname=get_env_or_fail("DB_NAME"),
+        user=get_env_or_fail("DB_USER"),
+        password=get_env_or_fail("DB_PASSWORD")
     )
 
-def curate_practitioner_directory(spark: SparkSession, s3_bucket: str, release_date: str):
-    bronze_base = f"s3a://{s3_bucket}/bronze"
-    silver_out = f"s3a://{s3_bucket}/silver/practitioner_directory/release_date={release_date}/"
+def configure_duckdb_s3(con: duckdb.DuckDBPyConnection, s3_endpoint: str, access_key: str, secret_key: str):
+    logger.info("Configuring DuckDB S3 / httpfs connection and streaming memory pragma...")
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    con.execute("INSTALL json; LOAD json;")
+    
+    clean_host = s3_endpoint.replace("https://", "").replace("http://", "")
+    use_ssl = s3_endpoint.startswith("https://")
+    
+    con.execute(f"SET s3_endpoint = '{clean_host}';")
+    con.execute(f"SET s3_use_ssl = {'true' if use_ssl else 'false'};")
+    con.execute("SET s3_url_style = 'path';")
+    con.execute(f"SET s3_access_key_id = '{access_key}';")
+    con.execute(f"SET s3_secret_access_key = '{secret_key}';")
+    
+    # Streaming & Out-Of-Core Memory Optimizations
+    con.execute("SET preserve_insertion_order = false;")
+    con.execute("SET temp_directory = '/tmp/duckdb_temp';")
+    con.execute("SET max_memory = '3GB';")
+    logger.info(f"DuckDB S3 configured -> {clean_host} (use_ssl={use_ssl}, max_memory=3GB).")
 
-    logger.info(f"Loading Bronze Parquet tables from {bronze_base}...")
+def curate_silver_practitioner_directory(con: duckdb.DuckDBPyConnection, bucket: str, release_date: str) -> dict:
+    bronze_base = f"s3://{bucket}/bronze"
+    silver_out_dir = f"s3://{bucket}/silver/practitioner_directory/release_date={release_date}/"
+    
+    logger.info(f"Curating Silver Practitioner Directory from {bronze_base} -> {silver_out_dir}...")
+    
+    pract_path = f"{bronze_base}/practitioner/release_date={release_date}/data.parquet"
+    role_path = f"{bronze_base}/practitionerrole/release_date={release_date}/data.parquet"
+    org_path = f"{bronze_base}/organization/release_date={release_date}/data.parquet"
+    
+    start_time = datetime.now(timezone.utc)
+    
+    # Step 1: Create slim, typed intermediate projections (consumes tiny memory vs full JSON blobs)
+    logger.info("Building slim columnar views for fast joining...")
+    
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE slim_practitioners AS
+        SELECT 
+            json->>'$.id' AS practitioner_id,
+            json->>'$.identifier[0].value' AS npi,
+            concat_ws(' ', 
+                COALESCE(json->>'$.name[0].prefix[0]', ''),
+                json->>'$.name[0].given[0]', 
+                json->>'$.name[0].family',
+                COALESCE(json->>'$.name[0].suffix[0]', '')
+            ) AS provider_name,
+            json->>'$.name[0].suffix[0]' AS credential,
+            json->>'$.gender' AS gender,
+            CAST(json->>'$.active' AS BOOLEAN) AS is_active
+        FROM read_parquet('{pract_path}')
+        WHERE json->>'$.identifier[0].value' IS NOT NULL;
+    """)
+    logger.info("Practitioners projected.")
 
-    # 1. Read Bronze tables produced by DuckDB
-    df_practitioners = spark.read.parquet(f"{bronze_base}/practitioner/release_date={release_date}/")
-    df_roles = spark.read.parquet(f"{bronze_base}/practitionerrole/release_date={release_date}/")
-    df_orgs = spark.read.parquet(f"{bronze_base}/organization/release_date={release_date}/")
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE slim_roles AS
+        SELECT 
+            json->>'$.id' AS role_id,
+            replace(json->>'$.practitioner.reference', 'Practitioner/', '') AS practitioner_id,
+            replace(json->>'$.organization.reference', 'Organization/', '') AS organization_id,
+            json->>'$.specialty[0].coding[0].display' AS specialty,
+            json->>'$.specialty[0].coding[0].code' AS taxonomy_code
+        FROM read_parquet('{role_path}');
+    """)
+    logger.info("Roles projected.")
 
-    logger.info("Extracting core Practitioner attributes...")
-    # Clean Practitioner: NPI, Name, Gender, Active
-    # Extract NPI from identifier array where system = 'http://hl7.org/fhir/sid/us-npi'
-    df_pract_clean = df_practitioners.select(
-        F.col("id").alias("practitioner_id"),
-        F.expr("filter(identifier, x -> x.system like '%us-npi%')[0].value").alias("npi"),
-        F.concat_ws(" ", 
-            F.expr("name[0].given[0]"), 
-            F.expr("name[0].family")
-        ).alias("provider_name"),
-        F.expr("name[0].prefix[0]").alias("name_prefix"),
-        F.expr("name[0].suffix[0]").alias("credential"),
-        F.col("gender"),
-        F.col("active").alias("is_active")
-    ).filter(F.col("npi").isNotNull())
+    con.execute(f"""
+        CREATE OR REPLACE TEMP TABLE slim_orgs AS
+        SELECT 
+            json->>'$.id' AS organization_id,
+            json->>'$.name' AS organization_name,
+            json->>'$.address[0].line[0]' AS address_line,
+            json->>'$.address[0].city' AS city,
+            COALESCE(json->>'$.address[0].state', 'UNKNOWN') AS state,
+            json->>'$.address[0].postalCode' AS postal_code
+        FROM read_parquet('{org_path}');
+    """)
+    logger.info("Organizations projected.")
 
-    logger.info("Extracting PractitionerRole specialties and organization links...")
-    # Clean PractitionerRole: Links practitioner -> organization + specialties/taxonomies
-    df_roles_clean = df_roles.select(
-        F.col("id").alias("role_id"),
-        F.regexp_replace(F.col("practitioner.reference"), "^Practitioner/", "").alias("practitioner_id"),
-        F.regexp_replace(F.col("organization.reference"), "^Organization/", "").alias("organization_id"),
-        # Extract specialty display or coding
-        F.expr("transform(specialty, s -> s.coding[0].display)").alias("specialties"),
-        F.expr("transform(specialty, s -> s.coding[0].code)").alias("taxonomy_codes")
-    )
+    # Step 2: Instant native relational join & partitioned output
+    logger.info(f"Joining slim tables and streaming to Silver Parquet ({silver_out_dir})...")
+    query = f"""
+        COPY (
+            SELECT 
+                p.practitioner_id,
+                p.npi,
+                p.provider_name,
+                p.credential,
+                p.gender,
+                p.is_active,
+                r.role_id,
+                r.specialty,
+                r.taxonomy_code,
+                o.organization_id,
+                o.organization_name,
+                o.address_line,
+                o.city,
+                o.state,
+                o.postal_code,
+                '{release_date}' AS release_date,
+                current_timestamp AS curated_at
+            FROM slim_practitioners p
+            LEFT JOIN slim_roles r ON r.practitioner_id = p.practitioner_id
+            LEFT JOIN slim_orgs o ON o.organization_id = r.organization_id
+        ) TO '{silver_out_dir}' (
+            FORMAT PARQUET,
+            COMPRESSION 'SNAPPY',
+            PARTITION_BY (state),
+            OVERWRITE_OR_IGNORE 1
+        );
+    """
+    
+    con.execute(query)
+    duration = (datetime.now(timezone.utc) - start_time).total_seconds()
+    
+    # Verified row count
+    count_res = con.execute(f"SELECT count(*) FROM read_parquet('{silver_out_dir}*/*.parquet')").fetchone()
+    total_rows = int(count_res[0]) if count_res else 0
+    
+    logger.info(f"Silver Curation Complete! {total_rows:,} records generated in {duration:.2f}s across states.")
+    
+    return {
+        "entity": "practitioner_directory",
+        "rows": total_rows,
+        "duration": duration,
+        "path": silver_out_dir
+    }
 
-    logger.info("Extracting Organization metadata...")
-    df_orgs_clean = df_orgs.select(
-        F.col("id").alias("organization_id"),
-        F.col("name").alias("organization_name"),
-        F.expr("address[0].line[0]").alias("address_line"),
-        F.expr("address[0].city").alias("city"),
-        F.expr("address[0].state").alias("state"),
-        F.expr("address[0].postalCode").alias("postal_code")
-    )
-
-    logger.info("Executing distributed joins across Bronze entities...")
-    # Join Practitioner -> Role -> Organization
-    df_silver = (
-        df_pract_clean
-        .join(df_roles_clean, on="practitioner_id", how="left")
-        .join(df_orgs_clean, on="organization_id", how="left")
-        .select(
-            F.col("npi"),
-            F.col("provider_name"),
-            F.col("credential"),
-            F.col("gender"),
-            F.col("is_active"),
-            F.col("specialties"),
-            F.col("taxonomy_codes"),
-            F.col("organization_name"),
-            F.col("address_line"),
-            F.col("city"),
-            F.coalesce(F.col("state"), F.lit("UNKNOWN")).alias("state"),
-            F.col("postal_code"),
-            F.lit(release_date).alias("release_date"),
-            F.current_timestamp().alias("curated_at")
-        )
-    )
-
-    logger.info(f"Writing partitioned Silver Parquet to: {silver_out} (Partitioned by state)")
-    (
-        df_silver
-        .write
-        .mode("overwrite")
-        .partitionBy("state")
-        .parquet(silver_out)
-    )
-
-    logger.info("Silver curation finished successfully!")
+def update_work_queue_ledger(entity: str, rows: int, duration: float, target_path: str):
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            summary = f"Curated {rows:,} records in {duration:.1f}s to {target_path}"
+            cur.execute("""
+                INSERT INTO work_queue (
+                    run_id, file_key, target_type, s3_raw_path, s3_curated_target, status, completed_at, error_message
+                ) VALUES (
+                    'silver_run', %s, 'SILVER_PARQUET', 's3://cms-lake/bronze/', %s, 'CURATED_SILVER', CURRENT_TIMESTAMP, %s
+                );
+            """, (entity, target_path, summary))
+            conn.commit()
+            logger.info("Recorded Silver curation in work_queue ledger.")
+        conn.close()
+    except Exception as e:
+        logger.warning(f"Could not update ledger (non-blocking): {e}")
 
 def main():
+    logger.info("Starting High-Performance DuckDB Silver Curation Engine...")
+    
     s3_endpoint = get_env_or_fail("S3_ENDPOINT")
     s3_bucket = get_env_or_fail("S3_BUCKET")
     access_key = get_env_or_fail("AWS_ACCESS_KEY_ID")
     secret_key = get_env_or_fail("AWS_SECRET_ACCESS_KEY")
     release_date = os.environ.get("RELEASE_DATE", "2026-11-03")
-
-    spark = build_spark_session(s3_endpoint, access_key, secret_key)
-    spark.sparkContext.setLogLevel("WARN")
-
-    try:
-        curate_practitioner_directory(spark, s3_bucket, release_date)
-    finally:
-        spark.stop()
+    
+    con = duckdb.connect()
+    configure_duckdb_s3(con, s3_endpoint, access_key, secret_key)
+    
+    res = curate_silver_practitioner_directory(con, s3_bucket, release_date)
+    update_work_queue_ledger(res["entity"], res["rows"], res["duration"], res["path"])
+    
+    logger.info("Pipeline Finished Successfully! Silver Parquet is ready for OpenSearch and Search UI.")
 
 if __name__ == "__main__":
     main()
