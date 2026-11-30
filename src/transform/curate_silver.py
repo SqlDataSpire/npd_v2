@@ -55,27 +55,29 @@ def configure_duckdb_s3(con: duckdb.DuckDBPyConnection, s3_endpoint: str, access
     con.execute(f"SET s3_access_key_id = '{access_key}';")
     con.execute(f"SET s3_secret_access_key = '{secret_key}';")
     
-    # Streaming & Out-Of-Core Memory Optimizations
+    # Streaming & Out-Of-Core Memory Optimizations (Stay strictly within 2.2GB to respect 3GB cgroup)
     con.execute("SET preserve_insertion_order = false;")
     con.execute("SET temp_directory = '/tmp/duckdb_temp';")
-    con.execute("SET max_memory = '3GB';")
-    logger.info(f"DuckDB S3 configured -> {clean_host} (use_ssl={use_ssl}, max_memory=3GB).")
+    con.execute("SET max_memory = '2.2GB';")
+    con.execute("SET threads = 2;")
+    logger.info(f"DuckDB S3 configured -> {clean_host} (use_ssl={use_ssl}, max_memory=2.2GB, threads=2).")
 
-def curate_silver_practitioner_directory(con: duckdb.DuckDBPyConnection, bucket: str, release_date: str) -> dict:
+def curate_single_npi_bucket(con: duckdb.DuckDBPyConnection, bucket: str, release_date: str, npi_bucket: str) -> dict:
+    """
+    Curates a single NPI range slice (e.g. npi_bucket='10' covers NPIs 1000000000 to 1099999999).
+    Outputs to: s3://{bucket}/silver/practitioner_directory/release_date={date}/npi_bucket={bucket}/state={state}/
+    """
     bronze_base = f"s3://{bucket}/bronze"
-    silver_out_dir = f"s3://{bucket}/silver/practitioner_directory/release_date={release_date}/"
-    
-    logger.info(f"Curating Silver Practitioner Directory from {bronze_base} -> {silver_out_dir}...")
-    
     pract_path = f"{bronze_base}/practitioner/release_date={release_date}/data.parquet"
     role_path = f"{bronze_base}/practitionerrole/release_date={release_date}/data.parquet"
     org_path = f"{bronze_base}/organization/release_date={release_date}/data.parquet"
     
+    silver_out_dir = f"s3://{bucket}/silver/practitioner_directory/release_date={release_date}/npi_bucket={npi_bucket}/"
+    logger.info(f"--- Curating NPI Bucket [{npi_bucket}] -> {silver_out_dir} ---")
+    
     start_time = datetime.now(timezone.utc)
     
-    # Step 1: Create slim, typed intermediate projections (consumes tiny memory vs full JSON blobs)
-    logger.info("Building slim columnar views for fast joining...")
-    
+    # 1. Project only Practitioners within this specific NPI bucket
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE slim_practitioners AS
         SELECT 
@@ -91,22 +93,32 @@ def curate_silver_practitioner_directory(con: duckdb.DuckDBPyConnection, bucket:
             json->>'$.gender' AS gender,
             CAST(json->>'$.active' AS BOOLEAN) AS is_active
         FROM read_parquet('{pract_path}')
-        WHERE json->>'$.identifier[0].value' IS NOT NULL;
+        WHERE json->>'$.identifier[0].value' LIKE '{npi_bucket}%';
     """)
-    logger.info("Practitioners projected.")
+    
+    p_count = con.execute("SELECT count(*) FROM slim_practitioners").fetchone()[0]
+    logger.info(f"Bucket [{npi_bucket}]: Loaded {p_count:,} practitioners.")
+    
+    if p_count == 0:
+        logger.warning(f"Bucket [{npi_bucket}] has 0 matching practitioners. Skipping join.")
+        return {"npi_bucket": npi_bucket, "rows": 0, "duration": 0, "path": silver_out_dir}
 
+    # 2. Project Roles matching only the practitioners in this bucket (semi-join filter)
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE slim_roles AS
         SELECT 
-            json->>'$.id' AS role_id,
-            replace(json->>'$.practitioner.reference', 'Practitioner/', '') AS practitioner_id,
-            replace(json->>'$.organization.reference', 'Organization/', '') AS organization_id,
-            json->>'$.specialty[0].coding[0].display' AS specialty,
-            json->>'$.specialty[0].coding[0].code' AS taxonomy_code
-        FROM read_parquet('{role_path}');
+            r.json->>'$.id' AS role_id,
+            replace(r.json->>'$.practitioner.reference', 'Practitioner/', '') AS practitioner_id,
+            replace(r.json->>'$.organization.reference', 'Organization/', '') AS organization_id,
+            r.json->>'$.specialty[0].coding[0].display' AS specialty,
+            r.json->>'$.specialty[0].coding[0].code' AS taxonomy_code
+        FROM read_parquet('{role_path}') r
+        WHERE replace(r.json->>'$.practitioner.reference', 'Practitioner/', '') IN (
+            SELECT practitioner_id FROM slim_practitioners
+        );
     """)
-    logger.info("Roles projected.")
 
+    # 3. Project Organization lookup (cached / reused if already present)
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE slim_orgs AS
         SELECT 
@@ -118,10 +130,8 @@ def curate_silver_practitioner_directory(con: duckdb.DuckDBPyConnection, bucket:
             json->>'$.address[0].postalCode' AS postal_code
         FROM read_parquet('{org_path}');
     """)
-    logger.info("Organizations projected.")
 
-    # Step 2: Instant native relational join & partitioned output
-    logger.info(f"Joining slim tables and streaming to Silver Parquet ({silver_out_dir})...")
+    # 4. Stream joined slice partitioned by state into S3
     query = f"""
         COPY (
             SELECT 
@@ -140,6 +150,7 @@ def curate_silver_practitioner_directory(con: duckdb.DuckDBPyConnection, bucket:
                 o.city,
                 o.state,
                 o.postal_code,
+                '{npi_bucket}' AS npi_bucket,
                 '{release_date}' AS release_date,
                 current_timestamp AS curated_at
             FROM slim_practitioners p
@@ -152,43 +163,40 @@ def curate_silver_practitioner_directory(con: duckdb.DuckDBPyConnection, bucket:
             OVERWRITE_OR_IGNORE 1
         );
     """
-    
     con.execute(query)
     duration = (datetime.now(timezone.utc) - start_time).total_seconds()
     
-    # Verified row count
     count_res = con.execute(f"SELECT count(*) FROM read_parquet('{silver_out_dir}*/*.parquet')").fetchone()
     total_rows = int(count_res[0]) if count_res else 0
     
-    logger.info(f"Silver Curation Complete! {total_rows:,} records generated in {duration:.2f}s across states.")
-    
-    return {
-        "entity": "practitioner_directory",
-        "rows": total_rows,
-        "duration": duration,
-        "path": silver_out_dir
-    }
+    logger.info(f"Done Bucket [{npi_bucket}]: Curated {total_rows:,} records in {duration:.2f}s.")
+    return {"npi_bucket": npi_bucket, "rows": total_rows, "duration": duration, "path": silver_out_dir}
 
-def update_work_queue_ledger(entity: str, rows: int, duration: float, target_path: str):
+def update_work_queue_ledger(npi_bucket: str, rows: int, duration: float, target_path: str):
     try:
         conn = get_db_connection()
         with conn.cursor() as cur:
-            summary = f"Curated {rows:,} records in {duration:.1f}s to {target_path}"
+            # Grab latest valid run_id from ingest_runs to satisfy foreign key constraint
+            cur.execute("SELECT run_id FROM ingest_runs ORDER BY started_at DESC LIMIT 1;")
+            latest_run = cur.fetchone()
+            valid_run_id = latest_run[0] if latest_run else None
+
+            summary = f"Bucket [{npi_bucket}]: Curated {rows:,} records in {duration:.1f}s to {target_path}"
             cur.execute("""
                 INSERT INTO work_queue (
                     run_id, file_key, target_type, s3_raw_path, s3_curated_target, status, completed_at, error_message
                 ) VALUES (
-                    'silver_run', %s, 'SILVER_PARQUET', 's3://cms-lake/bronze/', %s, 'CURATED_SILVER', CURRENT_TIMESTAMP, %s
+                    %s, %s, 'SILVER_BUCKET', 's3://cms-lake/bronze/', %s, 'CURATED_SILVER', CURRENT_TIMESTAMP, %s
                 );
-            """, (entity, target_path, summary))
+            """, (valid_run_id, f"npi_bucket_{npi_bucket}", target_path, summary))
             conn.commit()
-            logger.info("Recorded Silver curation in work_queue ledger.")
+            logger.info(f"Recorded Bucket [{npi_bucket}] in work_queue ledger.")
         conn.close()
     except Exception as e:
         logger.warning(f"Could not update ledger (non-blocking): {e}")
 
 def main():
-    logger.info("Starting High-Performance DuckDB Silver Curation Engine...")
+    logger.info("Starting NPI-Range Partitioned Silver Curation Engine...")
     
     s3_endpoint = get_env_or_fail("S3_ENDPOINT")
     s3_bucket = get_env_or_fail("S3_BUCKET")
@@ -199,10 +207,34 @@ def main():
     con = duckdb.connect()
     configure_duckdb_s3(con, s3_endpoint, access_key, secret_key)
     
-    res = curate_silver_practitioner_directory(con, s3_bucket, release_date)
-    update_work_queue_ledger(res["entity"], res["rows"], res["duration"], res["path"])
+    # 10 Standard NPI Buckets: '10' through '19'
+    all_buckets = [str(i) for i in range(10, 20)]
     
-    logger.info("Pipeline Finished Successfully! Silver Parquet is ready for OpenSearch and Search UI.")
+    # Check if invoked as a Kubernetes Indexed Job
+    job_index_str = os.environ.get("JOB_COMPLETION_INDEX")
+    specific_bucket_env = os.environ.get("NPI_BUCKET")
+    
+    if job_index_str is not None and job_index_str.isdigit():
+        idx = int(job_index_str)
+        if idx < len(all_buckets):
+            target_buckets = [all_buckets[idx]]
+            logger.info(f"Running as Kubernetes Indexed Pod #{idx}: Assigned NPI Bucket [{target_buckets[0]}]")
+        else:
+            logger.warning(f"Indexed Pod #{idx} out of range ({len(all_buckets)}). Exiting.")
+            sys.exit(0)
+    elif specific_bucket_env:
+        target_buckets = [b.strip() for b in specific_bucket_env.split(",") if b.strip()]
+        logger.info(f"Running explicit target NPI bucket(s): {target_buckets}")
+    else:
+        # Default local run: Process all 10 buckets sequentially with bounded memory per loop
+        target_buckets = all_buckets
+        logger.info(f"Running all {len(target_buckets)} NPI buckets sequentially: {target_buckets}")
+        
+    for b in target_buckets:
+        res = curate_single_npi_bucket(con, s3_bucket, release_date, b)
+        update_work_queue_ledger(res["npi_bucket"], res["rows"], res["duration"], res["path"])
+        
+    logger.info("NPI Range Partitioning Pipeline Finished Successfully!")
 
 if __name__ == "__main__":
     main()

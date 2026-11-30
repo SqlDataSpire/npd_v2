@@ -1,0 +1,102 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cms-duckdb-curate-npi-indexed
+  namespace: spark-demo
+  labels:
+    app: cms-duckdb-curate-npi-indexed
+spec:
+  # Exactly 10 NPI Buckets ('10' through '19')
+  completions: 10
+  # Run up to 5 pods in parallel across your 5 K3s nodes
+  parallelism: 5
+  completionMode: Indexed
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: cms-duckdb-curate-npi-indexed
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: npi-curator
+          image: python:3.11-slim
+          envFrom:
+            - secretRef:
+                name: minio-s3-creds
+            - secretRef:
+                name: catalog-db-creds
+          env:
+            # Kubernetes automatically injects the zero-based index (0..9)
+            # Pod 0 maps to Bucket '10', Pod 1 maps to Bucket '11', ... Pod 9 maps to Bucket '19'
+            - name: JOB_COMPLETION_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
+            - name: S3_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: s3-endpoint
+            - name: S3_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: s3-bucket
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: aws-access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: minio-s3-creds
+                  key: aws-secret-access-key
+            - name: DB_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-host
+            - name: DB_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-port
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-name
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-user
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-db-creds
+                  key: db-password
+            - name: RELEASE_DATE
+              value: "2026-11-03"
+          resources:
+            requests:
+              memory: "1024Mi"
+              cpu: "1000m"
+            limits:
+              memory: "3072Mi"
+              cpu: "2000m"
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              pip install --quiet duckdb psycopg2-binary &&
+              python /app/curate_silver.py
+          volumeMounts:
+            - name: curate-code
+              mountPath: /app
+      volumes:
+        - name: curate-code
+          configMap:
+            name: cms-curate-code
