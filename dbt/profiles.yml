@@ -1,0 +1,19 @@
+cms_lakehouse:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: "dbt/target/cms_lakehouse.duckdb"
+      threads: 1
+      extensions:
+        - httpfs
+        - parquet
+        - json
+      settings:
+        s3_endpoint: "{{ env_var('S3_ENDPOINT', 'http://192.168.50.80:9000') | replace('http://', '') | replace('https://', '') }}"
+        s3_use_ssl: "{{ env_var('S3_ENDPOINT', 'http://').startswith('https://') }}"
+        s3_url_style: "path"
+        s3_access_key_id: "{{ env_var('AWS_ACCESS_KEY_ID') }}"
+        s3_secret_access_key: "{{ env_var('AWS_SECRET_ACCESS_KEY') }}"
+        preserve_insertion_order: false
+        max_memory: "4GB"

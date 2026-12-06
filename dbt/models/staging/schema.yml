@@ -1,0 +1,52 @@
+version: 2
+
+models:
+  - name: stg_practitioners
+    description: "Cleaned provider profiles with 10-digit NPI and npi_bucket."
+    columns:
+      - name: practitioner_id
+        tests: [not_null]
+      - name: npi
+        tests: [not_null]
+
+  - name: stg_practitioner_roles
+    description: "Provider-to-organization/location links and clinical specialties."
+    columns:
+      - name: role_id
+        tests: [not_null]
+
+  - name: stg_organizations
+    description: "Hospitals, clinics, and medical group practices."
+    columns:
+      - name: organization_id
+        tests: [not_null]
+
+  - name: stg_locations
+    description: "Physical practice sites with street address and coordinates."
+    columns:
+      - name: location_id
+        tests: [not_null]
+
+  - name: stg_healthcare_services
+    description: "Clinical services and specialties offered at organizations/locations."
+    columns:
+      - name: service_id
+        tests: [not_null]
+
+  - name: stg_endpoints
+    description: "FHIR, Direct, and digital service endpoints."
+    columns:
+      - name: endpoint_id
+        tests: [not_null]
+
+  - name: stg_insurance_plans
+    description: "Payer insurance plans and network products."
+    columns:
+      - name: plan_id
+        tests: [not_null]
+
+  - name: stg_organization_affiliations
+    description: "B2B affiliations between healthcare organizations."
+    columns:
+      - name: affiliation_id
+        tests: [not_null]
