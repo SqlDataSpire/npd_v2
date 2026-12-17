@@ -4,6 +4,7 @@ import json
 import logging
 from pathlib import Path
 import duckdb
+import psycopg2
 import requests
 
 def load_dotenv():
@@ -23,7 +24,7 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("opensearch_indexer")
 
-INDEX_NAME = os.environ.get("OPENSEARCH_INDEX", "practitioners")
+INDEX_ALIAS = os.environ.get("OPENSEARCH_INDEX", "practitioners")
 BATCH_SIZE = int(os.environ.get("INDEX_BATCH_SIZE", "5000"))
 
 INDEX_MAPPING = {
@@ -62,19 +63,34 @@ def get_env_or_fail(name: str) -> str:
         sys.exit(1)
     return v
 
-def ensure_index(opensearch_url: str):
-    r = requests.head(f"{opensearch_url}/{INDEX_NAME}", timeout=10)
+def ensure_index(opensearch_url: str, index_name: str):
+    r = requests.head(f"{opensearch_url}/{index_name}", timeout=10)
     if r.status_code == 404:
-        logger.info(f"Creating OpenSearch index '{INDEX_NAME}'...")
+        logger.info(f"Creating OpenSearch index '{index_name}'...")
         resp = requests.put(
-            f"{opensearch_url}/{INDEX_NAME}",
+            f"{opensearch_url}/{index_name}",
             json=INDEX_MAPPING,
             timeout=15
         )
-        resp.raise_for_status()
-        logger.info(f"Index '{INDEX_NAME}' created.")
+        if resp.status_code == 400 and "resource_already_exists_exception" in resp.text:
+            logger.info(f"Index '{index_name}' was already created by another worker.")
+        else:
+            resp.raise_for_status()
+            logger.info(f"Index '{index_name}' created.")
     else:
-        logger.info(f"Index '{INDEX_NAME}' already exists.")
+        logger.info(f"Index '{index_name}' already exists.")
+
+def swap_alias(opensearch_url: str, alias_name: str, target_index: str):
+    actions = []
+    r = requests.get(f"{opensearch_url}/_alias/{alias_name}", timeout=10)
+    if r.status_code == 200:
+        for old_idx in r.json().keys():
+            if old_idx != target_index:
+                actions.append({"remove": {"index": old_idx, "alias": alias_name}})
+    actions.append({"add": {"index": target_index, "alias": alias_name}})
+    resp = requests.post(f"{opensearch_url}/_aliases", json={"actions": actions}, timeout=15)
+    resp.raise_for_status()
+    logger.info(f"Alias '{alias_name}' now points to '{target_index}'.")
 
 def configure_duckdb_s3(con: duckdb.DuckDBPyConnection, s3_endpoint: str, access_key: str, secret_key: str):
     con.execute("INSTALL httpfs; LOAD httpfs;")
@@ -103,7 +119,7 @@ def flush_bulk(opensearch_url: str, lines: list[str]) -> int:
         logger.warning("Bulk batch had partial item errors.")
     return len(lines) // 2
 
-def index_bucket(con: duckdb.DuckDBPyConnection, opensearch_url: str, s3_bucket: str, release_date: str, npi_bucket: str):
+def index_bucket(con: duckdb.DuckDBPyConnection, opensearch_url: str, index_name: str, s3_bucket: str, release_date: str, npi_bucket: str):
     silver_glob = f"s3://{s3_bucket}/silver/practitioner_directory/release_date={release_date}/npi_bucket={npi_bucket}/*/*.parquet"
     logger.info(f"Streaming Silver Parquet from {silver_glob}...")
 
@@ -140,7 +156,7 @@ def index_bucket(con: duckdb.DuckDBPyConnection, opensearch_url: str, s3_bucket:
         for row in rows:
             doc = dict(zip(cols, row))
             doc_id = f"{doc.get('npi')}_{doc.get('role_id') or '0'}"
-            lines.append(json.dumps({"index": {"_index": INDEX_NAME, "_id": doc_id}}))
+            lines.append(json.dumps({"index": {"_index": index_name, "_id": doc_id}}))
             lines.append(json.dumps(doc, default=str))
         total_indexed += flush_bulk(opensearch_url, lines)
         lines.clear()
@@ -148,15 +164,36 @@ def index_bucket(con: duckdb.DuckDBPyConnection, opensearch_url: str, s3_bucket:
 
     logger.info(f"Completed Bucket [{npi_bucket}]: {total_indexed:,} total documents indexed.")
 
+def get_latest_release_date() -> str:
+    try:
+        conn = psycopg2.connect(
+            host=os.environ.get("DB_HOST", "127.0.0.1"),
+            port=os.environ.get("DB_PORT", "5432"),
+            dbname=os.environ.get("DB_NAME", "catalog"),
+            user=os.environ.get("DB_USER", "catalog_admin"),
+            password=os.environ.get("DB_PASSWORD", "")
+        )
+        with conn.cursor() as cur:
+            cur.execute("SELECT MAX(last_release_date) FROM file_catalog WHERE current_status = 'ACTIVE';")
+            row = cur.fetchone()
+            if row and row[0]:
+                return str(row[0])
+        conn.close()
+    except Exception as e:
+        logger.warning(f"Could not query latest release_date from Postgres: {e}")
+    return "2026-11-03"
+
 def main():
     s3_endpoint = get_env_or_fail("S3_ENDPOINT")
     s3_bucket = get_env_or_fail("S3_BUCKET")
     access_key = get_env_or_fail("AWS_ACCESS_KEY_ID")
     secret_key = get_env_or_fail("AWS_SECRET_ACCESS_KEY")
-    release_date = os.environ.get("RELEASE_DATE", "2026-11-03")
+    release_date = os.environ.get("RELEASE_DATE") or get_latest_release_date()
+    logger.info(f"Target release_date: {release_date}")
+    index_name = f"{INDEX_ALIAS}_{release_date.replace('-', '_')}"
     opensearch_url = os.environ.get("OPENSEARCH_URL", "http://127.0.0.1:9200").rstrip("/")
 
-    ensure_index(opensearch_url)
+    ensure_index(opensearch_url, index_name)
 
     con = duckdb.connect()
     configure_duckdb_s3(con, s3_endpoint, access_key, secret_key)
@@ -174,14 +211,15 @@ def main():
         target_buckets = all_buckets
 
     for b in target_buckets:
-        index_bucket(con, opensearch_url, s3_bucket, release_date, b)
+        index_bucket(con, opensearch_url, index_name, s3_bucket, release_date, b)
 
-    # Restore normal refresh interval after bulk load
+    # Restore normal refresh interval after bulk load & swap alias
     requests.put(
-        f"{opensearch_url}/{INDEX_NAME}/_settings",
+        f"{opensearch_url}/{index_name}/_settings",
         json={"index": {"refresh_interval": "1s"}},
         timeout=10
     )
+    swap_alias(opensearch_url, INDEX_ALIAS, index_name)
     logger.info("Indexing complete!")
 
 if __name__ == "__main__":

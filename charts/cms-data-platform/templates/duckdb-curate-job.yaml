@@ -1,0 +1,90 @@
+{{- if .Values.duckdbCurate.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: cms-duckdb-curate-npi-indexed
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: cms-duckdb-curate-npi-indexed
+spec:
+  completions: {{ .Values.duckdbCurate.completions }}
+  parallelism: {{ .Values.duckdbCurate.parallelism }}
+  completionMode: Indexed
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: cms-duckdb-curate-npi-indexed
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: npi-curator
+          image: {{ .Values.duckdbCurate.image }}
+          env:
+            - name: JOB_COMPLETION_INDEX
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
+            - name: S3_ENDPOINT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.minioSecretName }}
+                  key: s3-endpoint
+            - name: S3_BUCKET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.minioSecretName }}
+                  key: s3-bucket
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.minioSecretName }}
+                  key: aws-access-key-id
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.minioSecretName }}
+                  key: aws-secret-access-key
+            - name: DB_HOST
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.catalogDbSecretName }}
+                  key: db-host
+            - name: DB_PORT
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.catalogDbSecretName }}
+                  key: db-port
+            - name: DB_NAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.catalogDbSecretName }}
+                  key: db-name
+            - name: DB_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.catalogDbSecretName }}
+                  key: db-user
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.catalogDbSecretName }}
+                  key: db-password
+            - name: RELEASE_DATE
+              value: {{ .Values.releaseDate | quote }}
+          resources:
+            {{- toYaml .Values.duckdbCurate.resources | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              pip install --quiet duckdb psycopg2-binary &&
+              python /app/curate_silver.py
+          volumeMounts:
+            - name: curate-code
+              mountPath: /app
+      volumes:
+        - name: curate-code
+          configMap:
+            name: {{ .Values.duckdbCurate.configMapName }}
+{{- end }}

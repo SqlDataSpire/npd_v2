@@ -1,0 +1,25 @@
+contract_version: "1.0.0"
+entity: "practitioner_directory"
+
+quality_gates:
+  track_a_deterministic:
+    rule_id: "GATE_A_VALID_NPI"
+    npi_regex: "^[12][0-9]{9}$"
+    require_luhn_check: true
+    on_fail: "FALLBACK_TO_TRACK_B"
+
+  track_b_fuzzy_eligibility:
+    rule_id: "GATE_B_MIN_VIABLE_TUPLE"
+    min_last_name_len: 2
+    require_fields: ["state", "zip3"]
+    require_any_of:
+      - { field: "first_name_clean", min_len: 1 }
+      - { field: "addr_clean", min_len: 5 }
+    on_fail: "QUARANTINE"
+
+matching_thresholds:
+  fuzzy_name_addr:
+    rule_id: "MATCH_FUZZY_NAME_ADDR"
+    min_name_similarity: 0.88
+    min_addr_similarity: 0.80
+    ambiguity_policy: "FLAG_NEEDS_REVIEW"

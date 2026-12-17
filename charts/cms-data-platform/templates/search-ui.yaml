@@ -1,0 +1,60 @@
+{{- if .Values.searchUi.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: search-ui
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: search-ui
+spec:
+  replicas: {{ .Values.searchUi.replicas }}
+  selector:
+    matchLabels:
+      app: search-ui
+  template:
+    metadata:
+      labels:
+        app: search-ui
+    spec:
+      containers:
+        - name: streamlit-ui
+          image: {{ .Values.searchUi.image }}
+          env:
+            - name: OPENSEARCH_URL
+              value: "http://opensearch:9200"
+            - name: OPENSEARCH_INDEX
+              value: {{ .Values.opensearch.indexName | quote }}
+          ports:
+            - containerPort: {{ .Values.searchUi.port }}
+              name: http
+          resources:
+            {{- toYaml .Values.searchUi.resources | nindent 12 }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - >-
+              pip install --quiet streamlit pandas requests &&
+              streamlit run /app/app.py --server.port={{ .Values.searchUi.port }} --server.address=0.0.0.0 --server.headless=true
+          volumeMounts:
+            - name: search-ui-code
+              mountPath: /app
+      volumes:
+        - name: search-ui-code
+          configMap:
+            name: {{ .Values.searchUi.configMapName }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: search-ui
+  namespace: {{ .Values.namespace }}
+  labels:
+    app: search-ui
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.searchUi.port }}
+      targetPort: {{ .Values.searchUi.port }}
+      name: http
+  selector:
+    app: search-ui
+{{- end }}

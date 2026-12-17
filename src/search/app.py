@@ -25,7 +25,28 @@ st.set_page_config(page_title="CMS Provider Discovery", page_icon="🏥", layout
 st.title("🏥 CMS National Provider Directory Search")
 st.caption("Powered by MinIO Silver Lakehouse + DuckDB + OpenSearch on K3s")
 
-def run_search(query_text: str, states: list[str], specialties: list[str], active_only: bool, size: int = 50):
+def get_available_releases():
+    releases = {"Latest (Active Alias)": INDEX_NAME}
+    latest_date = "unknown"
+    try:
+        alias_resp = requests.get(f"{OPENSEARCH_URL}/_alias/{INDEX_NAME}", timeout=5)
+        if alias_resp.status_code == 200:
+            aliased = list(alias_resp.json().keys())
+            if aliased:
+                latest_date = aliased[0].replace(f"{INDEX_NAME}_", "").replace("_", "-")
+                releases = {f"Latest ({latest_date})": INDEX_NAME}
+        cat_resp = requests.get(f"{OPENSEARCH_URL}/_cat/indices/{INDEX_NAME}_*?format=json", timeout=5)
+        if cat_resp.status_code == 200:
+            for item in sorted(cat_resp.json(), key=lambda x: x["index"], reverse=True):
+                idx = item["index"]
+                label = idx.replace(f"{INDEX_NAME}_", "").replace("_", "-")
+                if label != latest_date:
+                    releases[label] = idx
+    except Exception:
+        pass
+    return releases
+
+def run_search(target_index: str, query_text: str, states: list[str], specialties: list[str], active_only: bool, size: int = 50):
     must = []
     if query_text.strip():
         must.append({
@@ -55,16 +76,22 @@ def run_search(query_text: str, states: list[str], specialties: list[str], activ
         }
     }
 
-    resp = requests.post(f"{OPENSEARCH_URL}/{INDEX_NAME}/_search", json=body, timeout=10)
+    resp = requests.post(f"{OPENSEARCH_URL}/{target_index}/_search", json=body, timeout=10)
     resp.raise_for_status()
     return resp.json()
 
+releases = get_available_releases()
+
 with st.sidebar:
-    st.header("Faceted Filters")
+    st.header("Dataset & Filters")
+    selected_release_label = st.selectbox("Dataset Release", options=list(releases.keys()))
+    target_index = releases[selected_release_label]
     active_only = st.checkbox("Active Providers Only", value=True)
     state_placeholder = st.empty()
     spec_placeholder = st.empty()
     result_limit = st.slider("Max Results", min_value=10, max_value=200, value=50, step=10)
+
+st.info(f"📅 **Active Dataset Version:** `{selected_release_label}`")
 
 query_text = st.text_input(
     "Search by Provider Name, NPI, Specialty, Organization, or City",
@@ -76,7 +103,7 @@ try:
     selected_states = st.session_state.get("selected_states", [])
     selected_specs = st.session_state.get("selected_specs", [])
 
-    data = run_search(query_text, selected_states, selected_specs, active_only, size=result_limit)
+    data = run_search(target_index, query_text, selected_states, selected_specs, active_only, size=result_limit)
 
     state_buckets = [b["key"] for b in data["aggregations"]["states"]["buckets"]]
     spec_buckets = [b["key"] for b in data["aggregations"]["specialties"]["buckets"]]

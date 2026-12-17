@@ -79,8 +79,6 @@ spec:
                 secretKeyRef:
                   name: catalog-db-creds
                   key: db-password
-            - name: RELEASE_DATE
-              value: "2026-11-03"
           resources:
             requests:
               memory: "1024Mi"

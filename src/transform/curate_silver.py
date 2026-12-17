@@ -224,6 +224,19 @@ def update_work_queue_ledger(npi_bucket: str, rows: int, duration: float, target
     except Exception as e:
         logger.warning(f"Could not update ledger (non-blocking): {e}")
 
+def get_latest_release_date() -> str:
+    try:
+        conn = get_db_connection()
+        with conn.cursor() as cur:
+            cur.execute("SELECT MAX(last_release_date) FROM file_catalog WHERE current_status = 'ACTIVE';")
+            row = cur.fetchone()
+            if row and row[0]:
+                return str(row[0])
+        conn.close()
+    except Exception as e:
+        logger.warning(f"Could not query latest release_date from Postgres: {e}")
+    return "2026-11-03"
+
 def main():
     logger.info("Starting NPI-Range Partitioned Silver Curation Engine...")
     
@@ -231,7 +244,8 @@ def main():
     s3_bucket = get_env_or_fail("S3_BUCKET")
     access_key = get_env_or_fail("AWS_ACCESS_KEY_ID")
     secret_key = get_env_or_fail("AWS_SECRET_ACCESS_KEY")
-    release_date = os.environ.get("RELEASE_DATE", "2026-11-03")
+    release_date = os.environ.get("RELEASE_DATE") or get_latest_release_date()
+    logger.info(f"Target release_date: {release_date}")
     
     con = duckdb.connect()
     configure_duckdb_s3(con, s3_endpoint, access_key, secret_key)

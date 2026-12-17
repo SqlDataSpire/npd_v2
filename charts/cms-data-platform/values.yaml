@@ -1,0 +1,62 @@
+namespace: spark-demo
+
+releaseDate: "2026-11-03"
+
+secrets:
+  minioSecretName: minio-s3-creds
+  catalogDbSecretName: catalog-db-creds
+  cloudflareSecretName: cloudflare-tunnel-creds
+
+opensearch:
+  enabled: true
+  image: opensearchproject/opensearch:2.17.1
+  storageSize: 20Gi
+  javaOpts: "-Xms1536m -Xmx1536m"
+  indexName: practitioners
+  resources:
+    requests:
+      memory: "2048Mi"
+      cpu: "500m"
+    limits:
+      memory: "3584Mi"
+      cpu: "2000m"
+
+searchUi:
+  enabled: true
+  replicas: 1
+  image: python:3.11-slim
+  configMapName: cms-search-ui-code
+  port: 8501
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "250m"
+    limits:
+      memory: "512Mi"
+      cpu: "1000m"
+
+cloudflared:
+  enabled: true
+  replicas: 1
+  image: cloudflare/cloudflared:latest
+  resources:
+    requests:
+      memory: "64Mi"
+      cpu: "50m"
+    limits:
+      memory: "128Mi"
+      cpu: "250m"
+
+duckdbCurate:
+  enabled: false
+  completions: 10
+  parallelism: 5
+  image: python:3.11-slim
+  configMapName: cms-curate-code
+  resources:
+    requests:
+      memory: "1024Mi"
+      cpu: "1000m"
+    limits:
+      memory: "3072Mi"
+      cpu: "2000m"

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cms-data-platform
+description: Cloud-native CMS National Provider Directory Lakehouse & Semantic Search Platform
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
