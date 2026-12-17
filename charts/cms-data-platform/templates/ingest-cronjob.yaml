@@ -1,12 +1,11 @@
-# Automated acquisition worker
+{{- if .Values.ingestCron.enabled }}
 apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: cms-ingest-scheduled
-  namespace: spark-demo
+  namespace: {{ .Values.namespace }}
 spec:
-  # Run every day at 2:00 AM UTC
-  schedule: "0 2 * * *"
+  schedule: {{ .Values.ingestCron.schedule | quote }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -22,62 +21,57 @@ spec:
           restartPolicy: OnFailure
           containers:
             - name: ingest-worker
-              image: python:3.11-slim
+              image: {{ .Values.ingestCron.image }}
               env:
                 - name: S3_ENDPOINT
                   valueFrom:
                     secretKeyRef:
-                      name: minio-s3-creds
+                      name: {{ .Values.secrets.minioSecretName }}
                       key: s3-endpoint
                 - name: S3_BUCKET
                   valueFrom:
                     secretKeyRef:
-                      name: minio-s3-creds
+                      name: {{ .Values.secrets.minioSecretName }}
                       key: s3-bucket
                 - name: AWS_ACCESS_KEY_ID
                   valueFrom:
                     secretKeyRef:
-                      name: minio-s3-creds
+                      name: {{ .Values.secrets.minioSecretName }}
                       key: aws-access-key-id
                 - name: AWS_SECRET_ACCESS_KEY
                   valueFrom:
                     secretKeyRef:
-                      name: minio-s3-creds
+                      name: {{ .Values.secrets.minioSecretName }}
                       key: aws-secret-access-key
                 - name: DB_HOST
                   valueFrom:
                     secretKeyRef:
-                      name: catalog-db-creds
+                      name: {{ .Values.secrets.catalogDbSecretName }}
                       key: db-host
                 - name: DB_PORT
                   valueFrom:
                     secretKeyRef:
-                      name: catalog-db-creds
+                      name: {{ .Values.secrets.catalogDbSecretName }}
                       key: db-port
                 - name: DB_NAME
                   valueFrom:
                     secretKeyRef:
-                      name: catalog-db-creds
+                      name: {{ .Values.secrets.catalogDbSecretName }}
                       key: db-name
                 - name: DB_USER
                   valueFrom:
                     secretKeyRef:
-                      name: catalog-db-creds
+                      name: {{ .Values.secrets.catalogDbSecretName }}
                       key: db-user
                 - name: DB_PASSWORD
                   valueFrom:
                     secretKeyRef:
-                      name: catalog-db-creds
+                      name: {{ .Values.secrets.catalogDbSecretName }}
                       key: db-password
                 - name: MANIFEST_URL
                   value: "https://directory.cms.gov/downloads/manifest.json"
               resources:
-                requests:
-                  memory: "256Mi"
-                  cpu: "250m"
-                limits:
-                  memory: "512Mi"
-                  cpu: "500m"
+                {{- toYaml .Values.ingestCron.resources | nindent 16 }}
               command: ["/bin/sh", "-c"]
               args:
                 - >-
@@ -89,4 +83,5 @@ spec:
           volumes:
             - name: code-volume
               configMap:
-                name: cms-ingest-code
+                name: {{ .Values.ingestCron.configMapName }}
+{{- end }}

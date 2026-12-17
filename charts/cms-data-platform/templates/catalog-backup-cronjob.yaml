@@ -2,7 +2,7 @@ apiVersion: batch/v1
 kind: CronJob
 metadata:
   name: catalog-db-backup
-  namespace: spark-demo
+  namespace: {{ .Values.namespace }}
 spec:
   # Run every night at 3:00 AM UTC
   schedule: "0 3 * * *"
@@ -79,3 +79,4 @@ spec:
                   s3.upload_file(dump_file, os.environ["S3_BUCKET"], "backups/catalog_db/catalog_latest.sql.gz")
                   print(f"Backup uploaded successfully to s3://{os.environ['S3_BUCKET']}/{s3_key}")
                   EOF
+

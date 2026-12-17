@@ -1,99 +1,90 @@
+{{- if .Values.opensearchIndex.enabled }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: cms-duckdb-stage-indexed
-  namespace: spark-demo
+  name: cms-opensearch-index-indexed
+  namespace: {{ .Values.namespace }}
   labels:
-    app: cms-duckdb-stage-indexed
+    app: cms-opensearch-index-indexed
 spec:
-  # Exactly 8 files in NPD v2
-  completions: 8
-  # Run up to 4 pods in parallel across your 5 K3s nodes
-  parallelism: 4
+  completions: {{ .Values.opensearchIndex.completions }}
+  parallelism: {{ .Values.opensearchIndex.parallelism }}
   completionMode: Indexed
   backoffLimit: 2
   ttlSecondsAfterFinished: 3600
   template:
     metadata:
       labels:
-        app: cms-duckdb-stage-indexed
+        app: cms-opensearch-index-indexed
     spec:
       restartPolicy: OnFailure
       containers:
-        - name: duckdb-indexed-stager
-          image: python:3.11-slim
-          envFrom:
-            - secretRef:
-                name: minio-s3-creds
-            - secretRef:
-                name: catalog-db-creds
+        - name: opensearch-indexer
+          image: {{ .Values.opensearchIndex.image }}
           env:
-            # Kubernetes automatically injects the zero-based index (0, 1, 2, ..., 7) into each pod
             - name: JOB_COMPLETION_INDEX
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.annotations['batch.kubernetes.io/job-completion-index']
+            - name: OPENSEARCH_URL
+              value: "http://opensearch:9200"
             - name: S3_ENDPOINT
               valueFrom:
                 secretKeyRef:
-                  name: minio-s3-creds
+                  name: {{ .Values.secrets.minioSecretName }}
                   key: s3-endpoint
             - name: S3_BUCKET
               valueFrom:
                 secretKeyRef:
-                  name: minio-s3-creds
+                  name: {{ .Values.secrets.minioSecretName }}
                   key: s3-bucket
             - name: AWS_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:
-                  name: minio-s3-creds
+                  name: {{ .Values.secrets.minioSecretName }}
                   key: aws-access-key-id
             - name: AWS_SECRET_ACCESS_KEY
               valueFrom:
                 secretKeyRef:
-                  name: minio-s3-creds
+                  name: {{ .Values.secrets.minioSecretName }}
                   key: aws-secret-access-key
             - name: DB_HOST
               valueFrom:
                 secretKeyRef:
-                  name: catalog-db-creds
+                  name: {{ .Values.secrets.catalogDbSecretName }}
                   key: db-host
             - name: DB_PORT
               valueFrom:
                 secretKeyRef:
-                  name: catalog-db-creds
+                  name: {{ .Values.secrets.catalogDbSecretName }}
                   key: db-port
             - name: DB_NAME
               valueFrom:
                 secretKeyRef:
-                  name: catalog-db-creds
+                  name: {{ .Values.secrets.catalogDbSecretName }}
                   key: db-name
             - name: DB_USER
               valueFrom:
                 secretKeyRef:
-                  name: catalog-db-creds
+                  name: {{ .Values.secrets.catalogDbSecretName }}
                   key: db-user
             - name: DB_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: catalog-db-creds
+                  name: {{ .Values.secrets.catalogDbSecretName }}
                   key: db-password
           resources:
-            requests:
-              memory: "512Mi"
-              cpu: "500m"
-            limits:
-              memory: "1536Mi"
-              cpu: "1500m"
+            {{- toYaml .Values.opensearchIndex.resources | nindent 12 }}
           command: ["/bin/sh", "-c"]
           args:
             - >-
-              pip install --quiet duckdb psycopg2-binary &&
-              python /app/stage_raw.py
+              pip install --quiet duckdb psycopg2-binary requests &&
+              python /app/indexer.py
           volumeMounts:
-            - name: stage-code
+            - name: search-code
               mountPath: /app
       volumes:
-        - name: stage-code
+        - name: search-code
           configMap:
-            name: cms-stage-code
+            name: {{ .Values.opensearchIndex.configMapName }}
+{{- end }}

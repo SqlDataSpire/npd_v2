@@ -1,4 +1,4 @@
-namespace: spark-demo
+namespace: cms-platform
 
 releaseDate: "2026-11-03"
 
@@ -60,3 +60,44 @@ duckdbCurate:
     limits:
       memory: "3072Mi"
       cpu: "2000m"
+
+ingestCron:
+  enabled: true
+  schedule: "0 2 * * *"
+  image: python:3.11-slim
+  configMapName: cms-ingest-code
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "250m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+duckdbStage:
+  enabled: false
+  completions: 8
+  parallelism: 4
+  image: python:3.11-slim
+  configMapName: cms-stage-code
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "500m"
+    limits:
+      memory: "1536Mi"
+      cpu: "1500m"
+
+opensearchIndex:
+  enabled: false
+  completions: 10
+  parallelism: 5
+  image: python:3.11-slim
+  configMapName: cms-search-code
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "500m"
+    limits:
+      memory: "1024Mi"
+      cpu: "1000m"
